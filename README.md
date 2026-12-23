@@ -2,6 +2,10 @@
 
 A fast, browser-based arcade game about Indian street cricket batting. You get 30 balls and 3 wickets. Time your swing, pick a shot, and score as many runs as you can.
 
+**Play online:** https://saitarun29.github.io/crazy-cricket-street/
+
+Every push to `main` runs the tests, builds the game and deploys it to GitHub Pages (`.github/workflows/deploy.yml`). The same repository can be imported into Vercel with no changes: framework preset Vite, build command `npm run build`, output directory `dist`.
+
 Built with React, Vite, plain JavaScript, HTML Canvas and CSS. No backend, no external APIs, no database, no paid dependencies, no 3D engine.
 
 ## Run it
