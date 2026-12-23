@@ -1,0 +1,13 @@
+name = "crazy-cricket-street-api"
+main = "worker.js"
+compatibility_date = "2026-06-10"
+
+[assets]
+directory = "../dist"
+binding = "ASSETS"
+not_found_handling = "single-page-application"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "crazy-cricket-leaderboard"
+database_id = "local-dev-only"

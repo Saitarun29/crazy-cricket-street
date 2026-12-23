@@ -1,0 +1,10 @@
+{
+  "entrypoint": "worker.js",
+  "compatibilityDate": "2026-06-10",
+  "modules": [
+    { "name": "worker.js", "type": "esm", "path": "api/worker.js" },
+    { "name": "leaderboard.js", "type": "esm", "path": "api/leaderboard.js" }
+  ],
+  "assetsDirectory": "dist",
+  "spa": true
+}

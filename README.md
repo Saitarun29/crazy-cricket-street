@@ -6,6 +6,8 @@ A fast, browser-based arcade game about Indian street cricket batting. You get 3
 
 Every push to `main` runs the tests, builds the game and deploys it to GitHub Pages (`.github/workflows/deploy.yml`). The same repository can be imported into Vercel with no changes: framework preset Vite, build command `npm run build`, output directory `dist`.
 
+The shared leaderboard API (Cloudflare Worker + D1 database, code in `api/`) runs at https://crazy-cricket-street-oepd4m.freebuff.site. Its URL is set in `.env.production` (`VITE_LEADERBOARD_BASE`). The same site also serves the game itself.
+
 Built with React, Vite, plain JavaScript, HTML Canvas and CSS. No backend, no external APIs, no database, no paid dependencies, no 3D engine.
 
 ## Run it
@@ -89,6 +91,25 @@ Catching is shown in the hands:
 - a caught shot flies to the best-placed fielder's raised hands and stays in his gloves while the wicket is counted;
 - a bowled ball stops at the stumps.
 
+## Nickname and leaderboard
+
+- On the start screen you type a nickname (2 to 14 letters). It is remembered on your device (`crazy-cricket-street:nickname`).
+- The start screen shows the top 5 players and how many people have played.
+- When an innings ends, the score is sent to the shared leaderboard. The game over screen shows your rank, for example `You are #3 of 42 on the leaderboard`, and the top 10 with your own row highlighted.
+- One row is kept per nickname (case-insensitive). A better score replaces your old one; a lower score leaves it alone but still counts as a game played.
+- The board shows your best score, your sixes and fours.
+- If the leaderboard server cannot be reached, the game still works: your personal best stays on your device and the screens say that the leaderboard is offline.
+
+### Leaderboard API (`api/`)
+
+`api/worker.js` is a Cloudflare Worker. It serves the built game from the `ASSETS` binding and answers `/api/leaderboard` from a D1 database (`DB` binding):
+
+- `GET /api/leaderboard` returns the top 20: `{ entries: [{ rank, name, score, fours, sixes, balls, games }], total }`.
+- `POST /api/leaderboard` with `{ name, score, fours, sixes, balls }` stores the innings and returns `{ ok, improved, rank, total, best }`.
+- The server validates everything: nickname rules, whole numbers, at most 30 balls and 180 runs, and that the score is possible from the fours, sixes and balls given.
+- Pure rules live in `api/leaderboard.js` and are unit tested in `api/leaderboard.test.js`. `api/wrangler.toml` runs the worker locally with `npx wrangler dev --config api/wrangler.toml` (local D1).
+- Deploying: `deploy.json` is the manifest for the hosted site (worker modules plus `dist` assets). A local or different-host frontend can point to another API with `VITE_LEADERBOARD_BASE`.
+
 ## Cameras
 
 Four selectable cameras, all built on the same Canvas 2D renderer with a small perspective projection (`src/game/camera.js`):
@@ -121,11 +142,12 @@ index.html
 src/
   main.jsx                  React entry point
   App.jsx                   Screen routing: start, play, over
-  index.css                 All styles (responsive, mobile controls, camera bar)
+  index.css                 All styles (responsive, mobile controls, camera bar, leaderboard)
   components/
+    Leaderboard.jsx         Top players list (start and game over screens)
     StartScreen.jsx         Title, how to play, personal best
     GameScreen.jsx          HUD, camera bar, canvas loop, keyboard and touch controls
-    GameOverScreen.jsx      Final score, stats, restart
+    GameOverScreen.jsx      Final score, stats, leaderboard submit, restart
   game/
     config.js               World dimensions, timing windows, swing timing, debug flag
     engine.js               Pure rules: timing classification, shot outcomes, ball speed
@@ -137,9 +159,18 @@ src/
     scene.js                Canvas rendering through the active camera + debug overlay
     utils.js                Shared drawing helpers
     storage.js              LocalStorage personal best
+    leaderboard.js          Leaderboard API client, nickname save/load
     engine.test.js          Rules, session, inputs, 3 wickets, 30 balls, no double scoring
     physics.test.js         Ball path, bat-ball collision, timing cases, ball speeds, cameras, aspect ratios
     fielding.test.js        Drag-swipe input, field plans, fielder movement, catch in hands, keeper takes the ball
+    leaderboard.test.js     API client, nickname rules, offline handling
+api/
+  worker.js                 Cloudflare Worker: static assets + /api/leaderboard
+  leaderboard.js            Nickname and innings validation rules (shared with the client)
+  leaderboard.test.js       Server rule tests
+  wrangler.toml             Local dev config for wrangler (local D1)
+deploy.json                 Manifest for deploying the worker + dist assets to Freebuff Sites
+site.json                   Hosted site id and URLs
 ```
 
 ## Notes

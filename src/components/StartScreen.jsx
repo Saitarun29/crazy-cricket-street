@@ -1,4 +1,31 @@
-export default function StartScreen({ best, onStart }) {
+import { useEffect, useState } from 'react';
+import Leaderboard from './Leaderboard.jsx';
+import { NICKNAME_MAX, cleanNickname, fetchLeaderboard } from '../game/leaderboard.js';
+
+export default function StartScreen({ best, onStart, initialNickname = '' }) {
+  const [nick, setNick] = useState(initialNickname);
+  const [board, setBoard] = useState({ state: 'loading', entries: [], total: 0 });
+
+  useEffect(() => {
+    let alive = true;
+    fetchLeaderboard({ limit: 5 })
+      .then((d) => {
+        if (alive) setBoard({ state: 'ok', entries: d.entries, total: d.total });
+      })
+      .catch(() => {
+        if (alive) setBoard({ state: 'offline', entries: [], total: 0 });
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  const clean = cleanNickname(nick);
+  const submit = (e) => {
+    e.preventDefault();
+    if (clean) onStart(clean);
+  };
+
   return (
     <main className="screen start-screen">
       <div className="start-card">
@@ -10,15 +37,36 @@ export default function StartScreen({ best, onStart }) {
         </h1>
         <p className="start-tag">Time the swing. Pick your shot. Smash the ball into the neighbours' rooftops.</p>
 
+        <form className="nick-form" onSubmit={submit}>
+          <label htmlFor="nick">YOUR NICKNAME</label>
+          <input
+            id="nick"
+            className="nick-input"
+            name="nickname"
+            type="text"
+            maxLength={NICKNAME_MAX}
+            autoComplete="nickname"
+            autoCapitalize="words"
+            autoCorrect="off"
+            spellCheck={false}
+            enterKeyHint="go"
+            placeholder="e.g. Bunty"
+            value={nick}
+            onChange={(e) => setNick(e.target.value)}
+          />
+          <button className="btn-primary" type="submit" disabled={!clean}>
+            ▶ START MATCH
+          </button>
+          <p className="nick-hint">
+            {clean ? 'Your best score goes on the leaderboard.' : 'Type a nickname (2 to 14 letters) to play.'}
+          </p>
+        </form>
+
         {best > 0 && (
           <div className="best-badge">
             PERSONAL BEST <strong>{best}</strong>
           </div>
         )}
-
-        <button className="btn-primary" type="button" onClick={onStart}>
-          ▶ START MATCH
-        </button>
 
         <div className="howto">
           <div className="howto-col">
@@ -58,6 +106,20 @@ export default function StartScreen({ best, onStart }) {
             <b>MISS</b> dot ball or bowled
           </span>
         </div>
+
+        <section className="lb-card" aria-label="Top players">
+          <h2>
+            TOP PLAYERS
+            {board.state === 'ok' && board.total > 0 ? <span> · {board.total} played</span> : null}
+          </h2>
+          {board.state === 'loading' ? (
+            <p className="lb-empty">Loading…</p>
+          ) : board.state === 'offline' ? (
+            <p className="lb-empty">Leaderboard is offline right now. Your personal best is saved on this device.</p>
+          ) : (
+            <Leaderboard entries={board.entries} highlight={clean} emptyText="No scores yet. Be the first on the board!" />
+          )}
+        </section>
       </div>
     </main>
   );

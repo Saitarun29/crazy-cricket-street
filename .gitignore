@@ -6,3 +6,6 @@ dist-ssr
 npm-debug.log*
 .cloud-attachments
 .freebuff
+
+.wrangler
+api/.wrangler
