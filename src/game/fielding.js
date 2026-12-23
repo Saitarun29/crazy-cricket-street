@@ -1,7 +1,8 @@
 // Dynamic street fielding. World coordinates in metres: x = distance from the
 // batting stumps toward the bowler, z = lateral (negative = left of the keeper,
-// positive = right). Fielders walk between slots when the batsman's habits change.
-import { BALL } from './config.js';
+// positive = right). Fielders walk between slots when the batsman's habits change,
+// chase a hit ball, pick it up and throw it back to the keeper.
+import { BALL, WORLD, FIELD } from './config.js';
 
 export const FIELDER_LOOKS = Object.freeze([
   { jersey: '#26a69a', skin: '#8d5524' },
@@ -43,12 +44,21 @@ export const FIELD_PLANS = Object.freeze({
   },
 });
 
-export const FIELD_SPEED = 3.0; // metres per second, between deliveries
-export const CATCH_TIME = 620; // ms from contact until the ball is in the fielder's hands
+export const FIELD_SPEED = 3.0; // metres per second walking back to the slot
+export const CHASE_SPEED = 5.2; // metres per second sprinting after the ball
+export const THROW_SPEED = 15; // metres per second throw back to the keeper
+export const ROLL_DECEL = 5.0; // m/s^2 rolling friction on the ground
+export const BOUNCE_KEEP = 0.68; // horizontal speed kept after a bounce
+export const BOUNCE_VY = 2.2; // slower vertical hits settle instead of bouncing
+export const CATCH_TIME = 680; // ms from contact until the ball is in the fielder's hands
 export const CATCH_HEIGHT = 1.72; // fielder hands height (arms raised) in metres
-// Where the keeper takes the ball (gloves height). Kept beside BALL so the
-// pass animation ends in the keeper's hands.
+export const CATCH_RUN = 2.0; // metres the fielder runs in to take a catch
+export const PICKUP_REACH = 0.8; // metres: a fielder this close to a low ball collects it
+export const CARRY_MS = 260; // ms the fielder holds the ball before throwing
 export const KEEPER_GLOVES_Y = 1.4;
+// Where a ground shot comes to rest by runs (metres from the bat). Kept well
+// inside the boundary so a fielder can cut it off.
+export const RUN_STOP_DIST = Object.freeze({ 0: 4.6, 1: 5.8, 2: 7.2, 3: 8.6 });
 
 export function createFielders() {
   return FIELD_PLANS.balanced.slots.map(([x, z], i) => ({
@@ -122,21 +132,141 @@ export function setFieldPlan(fielders, planId) {
   return plan;
 }
 
+// Runs one fielder toward (tx, tz) at `speed` m/s for `dt` ms. Returns true
+// when the fielder is standing on the target.
+export function runFielder(f, tx, tz, speed, dt) {
+  const step = (speed * Math.max(0, dt)) / 1000;
+  const dx = tx - f.x;
+  const dz = tz - f.z;
+  const d = Math.hypot(dx, dz);
+  if (d <= step || d < 1e-9) {
+    f.x = tx;
+    f.z = tz;
+    return true;
+  }
+  f.x += (dx / d) * step;
+  f.z += (dz / d) * step;
+  return false;
+}
+
 // Walks every fielder toward its target slot.
 export function moveFielders(fielders, dt) {
-  const step = (FIELD_SPEED * Math.max(0, dt)) / 1000;
-  for (const f of fielders) {
-    const dx = f.tx - f.x;
-    const dz = f.tz - f.z;
-    const d = Math.hypot(dx, dz);
-    if (d <= step) {
-      f.x = f.tx;
-      f.z = f.tz;
-    } else {
-      f.x += (dx / d) * step;
-      f.z += (dz / d) * step;
+  for (const f of fielders) runFielder(f, f.tx, f.tz, FIELD_SPEED, dt);
+}
+
+// --- Ground and boundary physics -----------------------------------------
+
+export function isOut(x, z) {
+  return x >= FIELD.boundaryX || Math.abs(z) >= FIELD.boundaryZ;
+}
+
+// Horizontal distance from (x, z) along unit direction (hx, hz) to the boundary.
+export function boundaryDistance(x, z, hx, hz) {
+  let best = Infinity;
+  if (hx > 1e-6) best = Math.min(best, (FIELD.boundaryX - x) / hx);
+  else if (hx < -1e-6) best = Math.min(best, (0 - x) / hx);
+  if (hz > 1e-6) best = Math.min(best, (FIELD.boundaryZ - z) / hz);
+  else if (hz < -1e-6) best = Math.min(best, (FIELD.boundaryZ + z) / -hz);
+  return Math.max(0, best);
+}
+
+// Mirrors the ball integration in GameSession: a launch from (x0, y0, z0) at
+// ground speed v0, lift vy0 and unit direction (hx, hz), using the same gravity,
+// bounce and rolling friction. Returns the time (s) when the ball stops or
+// crosses the boundary, its position then, and how far it got horizontally.
+export function simulateRoll(x0, y0, z0, vx, vz, vy0, gravity, maxTime = 6) {
+  const step = 1 / 120;
+  let x = x0;
+  let y = y0;
+  let z = z0;
+  let vy = vy0;
+  let hx = vx;
+  let hz = vz;
+  let t = 0;
+  let out = false;
+  const startX = x0;
+  const startZ = z0;
+  while (t < maxTime) {
+    if (isOut(x, z)) {
+      out = true;
+      break;
     }
+    vy -= gravity * step;
+    y += vy * step;
+    x += hx * step;
+    z += hz * step;
+    if (y <= BALL.radius) {
+      y = BALL.radius;
+      if (vy < -BOUNCE_VY) {
+        vy = -vy * 0.38;
+        hx *= BOUNCE_KEEP;
+        hz *= BOUNCE_KEEP;
+      } else {
+        vy = 0;
+        const hs = Math.hypot(hx, hz);
+        if (hs > 0) {
+          const dec = Math.min(hs, ROLL_DECEL * step);
+          hx -= (hx / hs) * dec;
+          hz -= (hz / hs) * dec;
+        }
+      }
+    }
+    t += step;
   }
+  return {
+    x,
+    y,
+    z,
+    t,
+    out,
+    dist: Math.hypot(x - startX, z - startZ),
+  };
+}
+
+// Launch speed and lift so a ground shot of the given direction comes to rest
+// (or reaches the boundary) at about `dist` metres. Bisection over a mirror
+// simulation of the ball update.
+export function groundShot(x0, z0, dirX, dirZ, dist, lift = 1.2, y0 = BALL.radius) {
+  const len = Math.hypot(dirX, dirZ) || 1;
+  const hx = dirX / len;
+  const hz = dirZ / len;
+  let lo = 0;
+  let hi = 40;
+  for (let i = 0; i < 26; i++) {
+    const mid = (lo + hi) / 2;
+    const r = simulateRoll(x0, y0, z0, hx * mid, hz * mid, lift, WORLD.gravity);
+    // A ball that crosses the boundary would have gone on past the target.
+    const reached = r.out ? Infinity : r.dist;
+    if (reached >= dist) hi = mid;
+    else lo = mid;
+  }
+  const v0 = (lo + hi) / 2;
+  return { vx: hx * v0, vz: hz * v0, vy: lift, v0, hx, hz };
+}
+
+// Nearest fielder to a point (x, z).
+export function pickChaser(fielders, x, z, skip = -1) {
+  let best = -1;
+  let bestD = Infinity;
+  fielders.forEach((f, i) => {
+    if (i === skip) return;
+    const d = Math.hypot(f.x - x, f.z - z);
+    if (d < bestD) {
+      bestD = d;
+      best = i;
+    }
+  });
+  return best;
+}
+
+// Velocity of a throw from p to target in `timeSec` seconds under gravity.
+export function throwVelocity(p, target, timeSec, gravity) {
+  const t = Math.max(0.1, timeSec);
+  return {
+    vx: (target.x - p.x) / t,
+    vz: (target.z - p.z) / t,
+    vy: (target.y - p.y) / t + 0.5 * gravity * t,
+  };
 }
 
 // Which fielder is best placed to take a catch from a given shot direction.

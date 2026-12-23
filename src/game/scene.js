@@ -1,6 +1,6 @@
 // Canvas drawing. The world is projected through the active camera; drawing never
 // feeds back into gameplay physics.
-import { BALL, BAT, WORLD, TIMING_WINDOWS, KEEPER } from './config.js';
+import { BALL, BAT, WORLD, TIMING_WINDOWS, KEEPER, FIELD } from './config.js';
 import { createCamera } from './camera.js';
 import { batDirAt, bladeSegment, BAT_PIVOT, REST_DIR } from './physics.js';
 import { TAU, clamp, rr } from './utils.js';
@@ -181,6 +181,31 @@ function drawPitch(ctx, cam) {
   }
 }
 
+// Chalk boundary line on the ground: side lines and the far line.
+function drawBoundary(ctx, cam) {
+  const X = FIELD.boundaryX;
+  const Z = FIELD.boundaryZ;
+  const segments = [
+    [[-2.6, -Z], [X, -Z]],
+    [[-2.6, Z], [X, Z]],
+    [[X, -Z], [X, Z]],
+  ];
+  ctx.save();
+  ctx.setLineDash([10, 7]);
+  ctx.strokeStyle = 'rgba(255,255,255,0.62)';
+  for (const [[x1, z1], [x2, z2]] of segments) {
+    const a = cam.project(x1, 0.01, z1);
+    const b = cam.project(x2, 0.01, z2);
+    if (a.depth < 0.3 || b.depth < 0.3) continue;
+    ctx.lineWidth = clamp(0.07 * ((a.scale + b.scale) / 2), 1.2, 5);
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
 /* ------------------------------- People -------------------------------- */
 
 function drawPerson(ctx, cam, wx, wz, opts) {
@@ -280,7 +305,10 @@ function drawFielders(ctx, cam, g) {
   if (g.camera !== 'behind') {
     const ball = g.ball;
     const keeperCatch =
-      ball && ball.mode === 'pass' && !ball.hidden && ball.x < -0.4 && live;
+      live &&
+      ((ball && ball.mode === 'pass' && !ball.hidden && ball.x < -0.4) ||
+        (ball && ball.mode === 'throw' && ball.x < 0) ||
+        g.keeperHasBall);
     drawPerson(ctx, cam, KEEPER.x, KEEPER.z, {
       height: KEEPER.height,
       jersey: '#e53935',
@@ -662,6 +690,7 @@ export function drawScene(ctx, w, h, g) {
   drawSkyline(ctx, w, hz, h, cam.yaw);
   drawGround(ctx, w, h, hz);
   drawPitch(ctx, cam);
+  drawBoundary(ctx, cam);
   drawFielders(ctx, cam, g);
   drawBowler(ctx, cam, g);
   drawStumps(ctx, cam, g);

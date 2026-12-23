@@ -70,6 +70,14 @@ export const KEEPER = Object.freeze({
   height: 1.4,
 });
 
+// Ground boundary (gully cricket chalk line). A hit ball is a boundary once
+// its centre reaches x >= boundaryX (far end of the street) or |z| >= boundaryZ
+// (the side lines).
+export const FIELD = Object.freeze({
+  boundaryX: 20.5,
+  boundaryZ: 10.5,
+});
+
 // Debug overlay (collision circles, bat region, contact point, timing bar).
 // Set DEBUG_TOOLS to false to remove the debug button and overlay from production.
 export const DEBUG_TOOLS = true;

@@ -82,14 +82,26 @@ The four fielders are not static (`src/game/fielding.js`). The game reads your l
 - keep getting dot balls and singles → the field comes up (`ATTACKING RING`);
 - otherwise the field stays balanced.
 
-The current plan is shown as `FIELD · …` on the pitch. When the plan changes, the fielders walk to their new spots between deliveries (3 m/s) and a short message tells you `Field changes: …`. Fielding is visual only: it never changes the ball, the collision or the score.
+The current plan is shown as `FIELD · …` on the pitch. When the plan changes, the fielders walk to their new spots while the next ball is on its way (3 m/s) and a short message tells you `Field changes: …`. Fielding never changes the collision or the score.
 
-Catching is shown in the hands:
+### Ball physics in the field
+
+Hit balls use real ground physics (`src/game/fielding.js`, `src/game/GameSession.js`):
+
+- gravity pulls the ball down; a hard landing bounces (vertical speed × 0.38, ground speed × 0.68); rolling friction then slows it at 5 m/s² until it stops;
+- a chalk boundary line marks the ground: `x = 20.5 m` at the far end and `z = ±10.5 m` on the sides;
+- **0–3 runs**: a ground shot. The launch speed is solved by bisection so the ball stops 4.6–8.6 m from the bat, inside the line. The nearest fielder sprints after it (5.2 m/s), collects it when it is low and within 0.8 m, holds it for 0.26 s and throws it back to the keeper. The keeper takes the throw in his raised gloves;
+- **4**: a low, hard hit that bounces once and rolls over the boundary. A fielder races to the rope beside the path of the ball, but it beats him;
+- **6**: a lofted hit that clears the boundary in the air; a fielder runs to the rope and watches it go;
+- **Caught**: an early shot goes up as a skier toward the best-placed fielder. He runs in 2 m toward the bat and takes the ball overhead at 1.72 m after 0.68 s. The ball stays in his raised hands while the wicket is counted.
+
+The shot phase lasts until the fielding is done, then the result is shown. A pass to the keeper or a bowled ball is unchanged.
+
+Hands and gear are drawn at the ball:
 
 - the batsman's arms and batting gloves hold the bat handle through the backlift, swing and follow-through;
 - the keeper takes every ball that beats the bat in his raised gloves, and the ball stays there;
-- a caught shot flies to the best-placed fielder's raised hands and stays in his gloves while the wicket is counted;
-- a bowled ball stops at the stumps.
+- a bowled ball stops at the stumps;
 
 ## Nickname and leaderboard
 
@@ -154,7 +166,7 @@ src/
     physics.js              World-space ball path, bat capsule, contact resolution, swing animation
     camera.js               Four camera definitions and world -> screen projection
     input.js                Keyboard, touch button and drag-swipe actions (shared logic)
-    fielding.js             Dynamic field plans, tendencies, fielder movement, catch helper
+    fielding.js             Dynamic field plans, ground physics, boundary, chase, throw and catch helpers
     GameSession.js          Match state machine, ball flight, fielding, camera queue, scoring
     scene.js                Canvas rendering through the active camera + debug overlay
     utils.js                Shared drawing helpers
@@ -162,7 +174,7 @@ src/
     leaderboard.js          Leaderboard API client, nickname save/load
     engine.test.js          Rules, session, inputs, 3 wickets, 30 balls, no double scoring
     physics.test.js         Ball path, bat-ball collision, timing cases, ball speeds, cameras, aspect ratios
-    fielding.test.js        Drag-swipe input, field plans, fielder movement, catch in hands, keeper takes the ball
+    fielding.test.js        Drag-swipe input, field plans, ground physics, chase and throw, boundary, catch in hands, keeper takes the ball
     leaderboard.test.js     API client, nickname rules, offline handling
 api/
   worker.js                 Cloudflare Worker: static assets + /api/leaderboard

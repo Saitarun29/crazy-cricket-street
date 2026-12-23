@@ -1,12 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BALL, SWING_TIMING, KEEPER } from './config.js';
+import { BALL, SWING_TIMING, KEEPER, FIELD } from './config.js';
 import { DRAG_THRESHOLD, TAP_SLOP, swipeToDirection, swipeAction, applyAction, keyToAction, TOUCH_ACTIONS } from './input.js';
 import {
   FIELD_PLANS,
   FIELD_SPEED,
+  CHASE_SPEED,
   CATCH_TIME,
   CATCH_HEIGHT,
+  CATCH_RUN,
+  RUN_STOP_DIST,
+  ROLL_DECEL,
   KEEPER_GLOVES_Y,
   createFielders,
   shotTendency,
@@ -14,7 +18,13 @@ import {
   setFieldPlan,
   moveFielders,
   pickCatchFielder,
+  pickChaser,
+  runFielder,
   catchVelocity,
+  groundShot,
+  simulateRoll,
+  isOut,
+  boundaryDistance,
 } from './fielding.js';
 import GameSession from './GameSession.js';
 
@@ -212,6 +222,45 @@ test('a catch ball flies to the fielder hands in CATCH_TIME', () => {
   for (let s = 0; s <= t; s += 0.05) assert.ok(at(s).y > BALL.radius);
 });
 
+test('ground physics: shot speed is solved so the ball stops at the wanted distance', () => {
+  for (const dist of Object.values(RUN_STOP_DIST)) {
+    const shot = groundShot(0.9, 0, 0.25, -0.97, dist, 1.4, 0.85);
+    const r = simulateRoll(0.9, 0.85, 0, shot.vx, shot.vz, shot.vy, 20);
+    assert.equal(r.out, false, `${dist} m: the ball stays inside the boundary`);
+    assert.ok(Math.abs(r.dist - dist) < 0.15, `${dist} m: stops at ${r.dist.toFixed(2)} m`);
+    assert.ok(r.y <= BALL.radius + 1e-6, 'the ball is on the ground when it stops');
+  }
+  // A harder hit needs a faster launch.
+  const soft = groundShot(0.9, 0, 0.3, 0.95, 4.6, 1.2, 0.85);
+  const hard = groundShot(0.9, 0, 0.3, 0.95, 8.6, 2.4, 0.85);
+  assert.ok(hard.v0 > soft.v0);
+  // Rolling friction: the ball slows down on the ground.
+  assert.ok(ROLL_DECEL > 0);
+});
+
+test('boundary: the chalk line is out, the middle of the ground is in', () => {
+  assert.equal(isOut(0, 0), false);
+  assert.equal(isOut(FIELD.boundaryX - 0.01, 0), false);
+  assert.equal(isOut(FIELD.boundaryX, 0), true);
+  assert.equal(isOut(10, FIELD.boundaryZ), true);
+  assert.equal(isOut(10, -FIELD.boundaryZ), true);
+  assert.equal(isOut(10, FIELD.boundaryZ - 0.01), false);
+  assert.ok(Math.abs(boundaryDistance(0, 0, 0, -1) - FIELD.boundaryZ) < 1e-9);
+  assert.ok(Math.abs(boundaryDistance(0, 0, 1, 0) - FIELD.boundaryX) < 1e-9);
+});
+
+test('runFielder sprints at the given speed, stops on target and pickChaser finds the nearest', () => {
+  const f = { x: 0, z: 0 };
+  assert.ok(CHASE_SPEED > FIELD_SPEED, 'a chase is faster than a walk');
+  assert.equal(runFielder(f, 10, 0, 5, 1000), false);
+  assert.ok(Math.abs(f.x - 5) < 1e-9);
+  assert.equal(runFielder(f, 10, 0, 5, 1000), true);
+  assert.equal(f.x, 10);
+  const fielders = [{ x: 5, z: 0 }, { x: 8, z: 0 }];
+  assert.equal(pickChaser(fielders, 9, 0), 1);
+  assert.equal(pickChaser(fielders, 4, 0), 0);
+});
+
 /* --------------------------- Session behaviour --------------------------- */
 
 test('dynamic fielding in a match: repeated right-side fours move the field', () => {
@@ -261,9 +310,10 @@ test('fielding never changes the ball or the collision', () => {
   );
 });
 
-test('caught: the ball ends in the catching fielder hands and stays there', () => {
+test('caught: a fielder runs in and takes the skier in his hands at catch height', () => {
   const session = new GameSession({ rng: () => 0.05 }); // early -> caught
   assert.ok(advanceToDelivery(session));
+  const before = session.fielders.map((x) => ({ x: x.x, z: x.z }));
   pressAt(session, -(LEAD + 250), 'right');
   assert.equal(session.swingInfo.timing, 'early');
   assert.ok(session.swingInfo.contact);
@@ -271,20 +321,132 @@ test('caught: the ball ends in the catching fielder hands and stays there', () =
   assert.equal(session.outcome.wicketType, 'caught');
   assert.ok(session.catchFielder >= 0, 'a fielder is assigned the catch');
   const f = session.fielders[session.catchFielder];
-  assert.deepEqual(session.catchPoint, { x: f.x, y: CATCH_HEIGHT, z: f.z });
-  // After the catch time the ball is in his hands, visible, and not moving.
-  assert.ok(advanceTo(session, (s) => s.shotAge >= CATCH_TIME));
+  const start = before[session.catchFielder];
+  const cp = session.fieldCatch;
+  assert.ok(cp, 'a catch point is set');
+  assert.equal(cp.fielder, session.catchFielder);
+  assert.equal(cp.y, CATCH_HEIGHT);
+  assert.equal(cp.at, CATCH_TIME);
+  const runIn = Math.hypot(cp.x - start.x, cp.z - start.z);
+  assert.ok(Math.abs(runIn - CATCH_RUN) < 0.05, 'the catch point is CATCH_RUN metres in front of him');
+  assert.ok(cp.x < start.x, 'he runs in toward the batsman');
+  // Halfway there: the ball is a lofted skier and the fielder is running to it.
+  assert.ok(advanceTo(session, (s) => s.shotAge >= CATCH_TIME / 2));
+  assert.equal(session.ball.mode, 'catch');
+  assert.ok(session.ball.y > BALL.radius * 2, 'the ball is in the air');
+  const moved = Math.hypot(f.x - start.x, f.z - start.z);
+  assert.ok(moved > 0.5 && moved < runIn, 'the fielder runs toward the catch point');
   assert.equal(session.ball.hidden, false);
-  assert.equal(session.ball.x, f.x);
+  // At the catch time the ball is in his raised hands and he is under it.
+  assert.ok(advanceTo(session, (s) => s.shotAge >= CATCH_TIME));
+  assert.equal(session.ball.mode, 'held');
+  assert.equal(session.ball.hidden, false);
+  assert.equal(session.ball.x, cp.x);
   assert.equal(session.ball.y, CATCH_HEIGHT);
-  assert.equal(session.ball.z, f.z);
+  assert.equal(session.ball.z, cp.z);
   assert.equal(session.ball.vx, 0);
+  assert.ok(Math.abs(f.x - cp.x) < 1e-6 && Math.abs(f.z - cp.z) < 1e-6, 'the fielder stands under the ball');
   assert.equal(session.wickets, 1);
   // Still in his hands at the end of the result phase.
   for (let i = 0; i < 40; i++) session.update(10);
-  assert.equal(session.ball.x, f.x);
+  assert.equal(session.ball.x, cp.x);
   assert.equal(session.ball.y, CATCH_HEIGHT);
+  assert.equal(session.ball.z, cp.z);
   assert.equal(session.wickets, 1, 'the wicket is counted once');
+});
+
+test('ground shot: a fielder chases the rolling ball, collects it and throws to the keeper', () => {
+  const session = new GameSession({ rng: () => 0.5 }); // good timing -> 2 runs
+  assert.ok(advanceToDelivery(session));
+  pressAt(session, -90, 'right');
+  assert.equal(session.swingInfo.timing, 'good');
+  assert.ok(advanceTo(session, (s) => s.phase === 'shot'));
+  assert.equal(session.outcome.runs, 2);
+  assert.ok(session.fieldChaser >= 0, 'a fielder is sent to chase');
+  assert.equal(session.ball.mode, 'flight');
+  const fielder = session.fielders[session.fieldChaser];
+  const start = { x: fielder.x, z: fielder.z };
+  const modes = new Set();
+  let moved = false;
+  let lastX = session.ball.x;
+  let rolledBack = false;
+  assert.ok(
+    advanceTo(session, (s) => {
+      modes.add(s.ball.mode);
+      if (s.ball.mode === 'flight') {
+        assert.equal(isOut(s.ball.x, s.ball.z), false, 'the ball stays inside the boundary');
+        if (s.ball.x < lastX - 1e-9) rolledBack = true;
+        lastX = s.ball.x;
+      }
+      if (Math.hypot(fielder.x - start.x, fielder.z - start.z) > 0.3) moved = true;
+      return s.phase === 'result';
+    }),
+  );
+  assert.ok(moved, 'the chaser runs after the ball');
+  assert.ok(modes.has('flight') && modes.has('carry') && modes.has('throw') && modes.has('held'));
+  assert.equal(rolledBack, false, 'no fielder hits the ball back');
+  assert.equal(session.boundaryAt, null, 'never crossed the boundary');
+  assert.equal(session.keeperHasBall, true, 'the keeper has the ball after the throw');
+  assert.equal(session.ball.x, KEEPER.x);
+  assert.equal(session.ball.y, KEEPER_GLOVES_Y);
+  assert.equal(session.ball.z, KEEPER.z);
+  assert.equal(session.outcome.runs, 2, 'runs never change');
+  for (let i = 0; i < 200; i++) session.update(10);
+  assert.equal(session.runs, 2);
+  assert.equal(session.ballsFaced, 1, 'the runs are counted once');
+});
+
+test('four: the ball crosses the boundary, a fielder races to the rope, nobody collects it', () => {
+  const session = new GameSession({ rng: () => 0.9 }); // perfect timing -> four
+  assert.ok(advanceToDelivery(session));
+  pressAt(session, 0, 'straight');
+  assert.ok(advanceTo(session, (s) => s.phase === 'shot'));
+  assert.equal(session.outcome.runs, 4);
+  assert.ok(session.fieldChaser >= 0, 'a fielder races to the boundary');
+  const modes = new Set();
+  let cross = null;
+  assert.ok(
+    advanceTo(session, (s) => {
+      modes.add(s.ball.mode);
+      if (s.boundaryAt != null && !cross) cross = { x: s.ball.x, y: s.ball.y, z: s.ball.z };
+      return s.phase === 'result';
+    }),
+  );
+  assert.ok(cross, 'the ball crossed the chalk line');
+  assert.equal(isOut(cross.x, cross.z), true, 'the crossing point is outside the boundary');
+  assert.equal(session.outcome.runs, 4);
+  assert.equal(session.fours, 1);
+  assert.equal(modes.has('carry'), false, 'no fielder collects a boundary');
+  assert.equal(session.keeperHasBall, false);
+  assert.equal(session.ball.hidden, true, 'the ball is dead after it crosses');
+  assert.equal(session.runs, 4);
+  for (let i = 0; i < 200; i++) session.update(10);
+  assert.equal(session.runs, 4, 'the boundary is counted once');
+});
+
+test('six: the ball clears the boundary in the air and no fielder can reach it', () => {
+  const session = new GameSession({ rng: () => 0.1 }); // perfect timing -> six
+  assert.ok(advanceToDelivery(session));
+  pressAt(session, 0, 'left');
+  assert.ok(advanceTo(session, (s) => s.phase === 'shot'));
+  assert.equal(session.outcome.runs, 6);
+  assert.ok(session.fieldChaser >= 0);
+  const modes = new Set();
+  let cross = null;
+  assert.ok(
+    advanceTo(session, (s) => {
+      modes.add(s.ball.mode);
+      if (s.boundaryAt != null && !cross) cross = { x: s.ball.x, y: s.ball.y, z: s.ball.z };
+      return s.phase === 'result';
+    }),
+  );
+  assert.ok(cross, 'the ball crossed the chalk line');
+  assert.equal(isOut(cross.x, cross.z), true);
+  assert.ok(cross.y > 0.5, 'the ball is over the line in the air');
+  assert.equal(modes.has('carry'), false, 'nobody collects a six');
+  assert.equal(session.sixes, 1);
+  assert.equal(session.ball.hidden, true);
+  assert.equal(session.runs, 6);
 });
 
 test('miss: the keeper takes the ball in his gloves', () => {
@@ -299,6 +461,7 @@ test('miss: the keeper takes the ball in his gloves', () => {
   assert.equal(session.ball.x, KEEPER.x);
   assert.equal(session.ball.y, KEEPER_GLOVES_Y);
   assert.equal(session.ball.z, KEEPER.z);
+  assert.equal(session.keeperHasBall, true, 'the keeper has the ball in his gloves');
   for (let i = 0; i < 40; i++) session.update(10);
   assert.equal(session.ball.x, KEEPER.x);
   assert.equal(session.ball.y, KEEPER_GLOVES_Y);
