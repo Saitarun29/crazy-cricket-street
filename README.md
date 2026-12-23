@@ -1,0 +1,145 @@
+# Crazy Cricket Street
+
+A fast, browser-based arcade game about Indian street cricket batting. You get 30 balls and 3 wickets. Time your swing, pick a shot, and score as many runs as you can.
+
+Built with React, Vite, plain JavaScript, HTML Canvas and CSS. No backend, no external APIs, no database, no paid dependencies, no 3D engine.
+
+## Run it
+
+```bash
+npm install
+npm run dev       # start the dev server (http://localhost:5173)
+npm run build     # production build into dist/
+npm run preview   # serve the production build
+npm test          # run the logic, physics and camera tests (node --test)
+```
+
+## How to play
+
+Each delivery: the bowler runs in, the ball is released, you swing, the bat meets the ball (or misses), and the ball is resolved. The ball gets faster with every delivery (980 ms down to 680 ms release-to-bat time).
+
+### Desktop
+
+| Key | Action |
+| --- | --- |
+| `Space` | Swing the bat |
+| `←` | Left shot |
+| `↓` | Straight shot (also the default when no direction is pressed) |
+| `→` | Right shot |
+| `C` | Switch camera (applies from the next ball) |
+| `D` | Toggle the collision debug overlay |
+
+### Mobile
+
+- On a phone or tablet there are no direction buttons. **Swipe on the pitch**:
+  - drag **left** → the ball goes left,
+  - drag **right** → the ball goes right,
+  - drag **up** (or any mostly vertical swipe) → straight down the ground.
+- The bat swings the moment the finger crosses the drag distance (22 px), so time the swipe like a swing. A round arrow follows your finger and lights up when the shot is locked in.
+- **Tap** the pitch to play a straight shot.
+- Use the **CAMERA** bar to change the view and **DBG** for the debug overlay.
+- Page scrolling and zoom are blocked while you play. The direction resets to straight after every ball.
+
+Drag swipes and desktop keys both go through the same action function (`src/game/input.js`), so both use identical game logic. On a desktop or laptop (mouse or trackpad) the LEFT / STRAIGHT / RIGHT / BAT buttons are still shown.
+
+## Batting and collision
+
+The bat and ball live in one world coordinate system (metres): `x` runs along the pitch from the batting stumps (0) toward the bowler (20.12), `y` is height, `z` is lateral. Cameras only project these world points to the screen; they never change the physics.
+
+- **Ball:** moves along a fixed world path (release → pitch → contact plane → keeper) over the current delivery time.
+- **Bat:** a capsule from the hands to the bat tip (length 0.85 m, half width 0.065 m) rotating through the swing in world space.
+- **Contact:** when you press, the bat sweeps onto the ball. Contact is resolved in world space with the ball radius and bat width: the blade must actually overlap the ball at the ball's real position for that moment. The blade is then animated to be pointing at that ball position at the contact time, so the bat visibly meets the ball.
+- **Hit zone:** the ball can only be struck while its centre `x` is between 0.42 m and 1.15 m (ahead of the stumps). Early swings are anchored to the front of that zone. Once the ball has passed it, the bat cannot reach it (LATE, no contact).
+- **No tunneling / no double hits:** the ball is resolved once per delivery, at the first contact time or when it reaches the keeper line. After contact the ball switches to a 3D flight (velocity, gravity, bounce) and runs/wickets are applied exactly once.
+
+### Timing windows
+
+`pressDiff = pressTime - idealPressTime`, where `idealPressTime = travelTime - 45 ms`. All numbers are in `src/game/config.js` (`TIMING_WINDOWS`) and can be tuned.
+
+| pressDiff | Feedback | Result |
+| --- | --- | --- |
+| `-45 … +45 ms` (and within bat reach) | **PERFECT HIT** | Bat meets ball at the contact plane. 4 or 6 runs. |
+| `-120 … -46 ms` | **GOOD HIT** | Contact at the front of the hit zone. 1, 2, 3 or 4 runs. |
+| `+46 … +120 ms` (ball already past reach) | **LATE** | Bat arrives after the ball. 0 or 1 run, or bowled. |
+| `-380 … -121 ms` | **EARLY** | Bat reaches out at the front of the hit zone. 0, 1 or 2 runs, or caught. |
+| `+121 … +300 ms` | **LATE** | Ball beat the bat. 0 or 1 run, or bowled. |
+| No swing, or beyond the windows | **MISS** (`NO SHOT`, `TOO EARLY` air swing, `TOO LATE`) | Dot ball, or bowled. |
+
+The match ends after 30 balls or 3 wickets. Your best score is saved in LocalStorage (`crazy-cricket-street:best`).
+
+## Dynamic fielding and catching
+
+The four fielders are not static (`src/game/fielding.js`). The game reads your last eight shots:
+
+- keep hitting to one side → the field packs that side (`PACKING THE RIGHT` / `PACKING THE LEFT`);
+- keep hitting fours and sixes → fielders drop back (`DEEP SWEEPERS`); with a side bias it becomes a `LEFT/RIGHT DEEP TRAP`;
+- keep getting dot balls and singles → the field comes up (`ATTACKING RING`);
+- otherwise the field stays balanced.
+
+The current plan is shown as `FIELD · …` on the pitch. When the plan changes, the fielders walk to their new spots between deliveries (3 m/s) and a short message tells you `Field changes: …`. Fielding is visual only: it never changes the ball, the collision or the score.
+
+Catching is shown in the hands:
+
+- the batsman's arms and batting gloves hold the bat handle through the backlift, swing and follow-through;
+- the keeper takes every ball that beats the bat in his raised gloves, and the ball stays there;
+- a caught shot flies to the best-placed fielder's raised hands and stays in his gloves while the wicket is counted;
+- a bowled ball stops at the stumps.
+
+## Cameras
+
+Four selectable cameras, all built on the same Canvas 2D renderer with a small perspective projection (`src/game/camera.js`):
+
+| Mode | View |
+| --- | --- |
+| **BEHIND** | Over the batsman's shoulder, looking down the pitch at the bowler. Default on portrait phones. |
+| **SIDE** | Classic side-on view of the pitch from the off side. Default on desktop and landscape. |
+| **BOWLER** | Behind the bowler's end, looking at the batsman. |
+| **TV** | Elevated broadcast-style diagonal view. |
+
+Use the **CAMERA** bar (or `C`). Switching during a live delivery is queued: the label shows `CAMERA · NEXT BALL` and the new view is applied at the start of the next delivery, so the score, wickets, ball and swing are never disturbed. Switching while the bowler waits applies at once. Frame width and distance are fitted for each mode so the batsman, bat and contact point stay on screen on wide and tall canvases.
+
+## Debug overlay
+
+Press `DBG` (or `D`) to toggle. It draws:
+
+- the ball's collision circle (solid) and clearance circle (dashed, ball radius + bat half width),
+- the bat collision capsule and blade centreline,
+- the hit zone markers (`IN` / `OUT`),
+- the contact point with the blade radius (`CONTACT r=…m`),
+- a timing bar showing the timing bands and the marker for the current press.
+
+It is off by default. To remove it from a build, set `DEBUG_TOOLS = false` in `src/game/config.js`: this hides the `DBG` button and stops the overlay from being drawn.
+
+## Project structure
+
+```
+index.html
+src/
+  main.jsx                  React entry point
+  App.jsx                   Screen routing: start, play, over
+  index.css                 All styles (responsive, mobile controls, camera bar)
+  components/
+    StartScreen.jsx         Title, how to play, personal best
+    GameScreen.jsx          HUD, camera bar, canvas loop, keyboard and touch controls
+    GameOverScreen.jsx      Final score, stats, restart
+  game/
+    config.js               World dimensions, timing windows, swing timing, debug flag
+    engine.js               Pure rules: timing classification, shot outcomes, ball speed
+    physics.js              World-space ball path, bat capsule, contact resolution, swing animation
+    camera.js               Four camera definitions and world -> screen projection
+    input.js                Keyboard, touch button and drag-swipe actions (shared logic)
+    fielding.js             Dynamic field plans, tendencies, fielder movement, catch helper
+    GameSession.js          Match state machine, ball flight, fielding, camera queue, scoring
+    scene.js                Canvas rendering through the active camera + debug overlay
+    utils.js                Shared drawing helpers
+    storage.js              LocalStorage personal best
+    engine.test.js          Rules, session, inputs, 3 wickets, 30 balls, no double scoring
+    physics.test.js         Ball path, bat-ball collision, timing cases, ball speeds, cameras, aspect ratios
+    fielding.test.js        Drag-swipe input, field plans, fielder movement, catch in hands, keeper takes the ball
+```
+
+## Notes
+
+- All visuals are original Canvas drawings. No image assets are used.
+- Collision numbers are computed in metres and do not depend on canvas size, device pixel ratio or camera mode.
+- In the `dev` server only, `window.__ccsSession` exposes the running session for manual testing; production builds do not include it.
